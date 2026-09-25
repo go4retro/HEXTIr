@@ -21,7 +21,6 @@
 /*
  * Punch List
  *
- * TODO:  Add in support for Verify Read/Write operation 0x0c
  * TODO:  Read Catalog 0x0e
  * TODO:  Set Options 0x0f
  * TODO:  Protect/Unprotect File 0x11
@@ -204,77 +203,131 @@ static hexstatus_t fresult2hexstatus(FRESULT fr) {
 
 
 /*
-   https://github.com/m5dk2n comments:
+ * Locate a sequential DISPLAY record without moving the caller's file position.
+ * WRITE appends CR/LF; READ treats LF outside quotes as the record delimiter.
+ * Retain both payload length and physical end so VERIFY can skip the delimiter.
+ * Reject bare CR outside quotes: the current READ helper cannot round-trip it.
+ */
+static hexstatus_t verify_display_span(file_t* file, uint16_t* length, uint32_t* end) {
+  uint32_t start = file->fp.fptr;
+  uint32_t count = 0;
+  uint8_t quoted = FALSE;
+  uint8_t cr = FALSE;
+  uint8_t token;
+  UINT read;
+  FRESULT res = FR_OK;
+  hexstatus_t rc = HEXSTAT_SUCCESS;
 
-   What happens during the VERIFY is the following:
-   The calculator sends an hex-bus open (R) command with the name of the
-   stored program and receives its size in the response. Then the calculator
-   sends the hex-bus verify command which contains the program it has in its
-   memory. If the comparison is not successful either IO error 12 or 24 is
-   sent according to the user manual. (12 = stored program larger then
-   program in memory, 24 = programs differ). The calculator sends the hex-bus
-   close command.
-   The expectation was that IO error 12 was issued by the calculator in case
-   the length of the stored program (returned in the open response) is greater
-   then the length of the program in memory. But this is not the case. 
-   
-   The calculator always sends the complete program in memory, regardless of
-   the size of the stored file. Therefore if pab->datalen is different from
-   file size, we have an error 12.
+  if (start >= file->fp.fsize)
+    return HEXSTAT_EOF;
 
-   And although if a comparison error occured, one has read the data
-   transmitted in the verify command until sending stops.
-*/
+  while (file->fp.fptr < file->fp.fsize) {
+    read = 0;
+    res = f_read(&(file->fp), &token, 1, &read);
+    if (res != FR_OK || read != 1) {
+      rc = (res != FR_OK ? fresult2hexstatus(res) : HEXSTAT_DATA_ERR);
+      break;
+    }
+    if (!quoted && token == '\n')
+      break;
+    if (cr) {
+      rc = HEXSTAT_DATA_ERR;
+      break;
+    }
+    if (!quoted && token == '\r') {
+      cr = TRUE;
+      continue;
+    }
+    if (token == '"')
+      quoted = !quoted;
+    if (++count > 65535UL) {
+      rc = HEXSTAT_TOO_LONG;
+      break;
+    }
+  }
+  if (rc == HEXSTAT_SUCCESS && cr && token != '\n')
+    rc = HEXSTAT_DATA_ERR;
+  *length = (uint16_t)count;
+  *end = file->fp.fptr;
+  res = f_lseek(&(file->fp), start);
+  if (res != FR_OK)
+    rc = fresult2hexstatus(res);
+  return rc;
+}
 
+/*
+ * E/A verifies sequential DISPLAY source one record per request. Compare the
+ * same payload READ returns, excluding the stored delimiter. Keep the historical
+ * whole-file size contract for other modes (including BASIC programs on LUN 0).
+ */
 static void drv_verify(pab_t *pab) {
-  uint8_t  *data = &buffer[ BUFSIZE / 2 ]; // split our buffer in half
-  // so we do not use all of our limited amount of RAM on buffers...
-  UINT     read;
-  uint16_t len;
+  uint8_t* data = &buffer[BUFSIZE / 2];
+  UINT read;
+  uint16_t len = pab->datalen;
+  uint16_t size = 0;
   uint16_t i;
-  file_t*  file;
-  FRESULT  res = FR_OK;
+  uint32_t end = 0;
+  uint8_t record = FALSE;
+  uint8_t different = FALSE;
+  file_t* file = find_lun(pab->lun);
+  FRESULT res;
   hexstatus_t rc = HEXSTAT_SUCCESS;
 
   debug_puts_P("Verify File\r\n");
 
-  file = find_lun(pab->lun);
-  len = pab->datalen;   // this is the size of the object to verify
-
-  res = (file != NULL ? FR_OK : FR_NO_FILE);
-  if (res == FR_OK) {
-    if (len != file->fp.fsize) {
-      rc = HEXSTAT_BUF_SIZE_ERR;
-    }  
-
-    while (( len > 0) && (rc == HEXSTAT_SUCCESS)) {
-
-      // figure out how much will fit...
-      i = ( len >= ( BUFSIZE / 2 ))  ? ( BUFSIZE / 2 ) : len;
-
-      rc = hex_get_data(buffer, i);  // use front half of buffer for incoming data from the host.
-      if (rc == HEXSTAT_SUCCESS) {
-        res = f_read(&(file->fp), data, i, &read);
-        rc = fresult2hexstatus(res);
-        if ( memcmp(data, buffer, read) != 0 ) {
-          rc = HEXSTAT_VERIFY_ERR;
-        }
-      }
-
-      len -= read;
-    }
-  }
-  // If we haven't read the entire incoming message yet, flush it.
-  if ( len ) {
-    if ( !fs_initialized ) {
-      rc = HEXSTAT_DEVICE_ERR;
-    }
-    hex_eat_it( len, rc ); // reports status back.
-    return;
+  if (!fs_initialized) {
+    rc = HEXSTAT_DEVICE_ERR;
+  } else if (file == NULL) {
+    rc = HEXSTAT_NOT_FOUND;
+  } else if (file->attr & FILEATTR_CATALOG) {
+    rc = HEXSTAT_UNSUPP_CMD;
   } else {
-    hex_send_final_response( rc );
+    record = pab->lun != 0 && pab->lun != LUN_RAW
+      && (file->attr & FILEATTR_DISPLAY)
+      && !(file->attr & FILEATTR_RELATIVE);
+    if (record) {
+      rc = verify_display_span(file, &size, &end);
+      if (rc == HEXSTAT_SUCCESS && len != size)
+        rc = HEXSTAT_VERIFY_ERR;
+    } else if (len != file->fp.fsize) {
+      rc = HEXSTAT_BUF_SIZE_ERR;
+    }
   }
+
+  while (len > 0 && rc == HEXSTAT_SUCCESS) {
+    i = len >= BUFSIZE / 2 ? BUFSIZE / 2 : len;
+    rc = hex_get_data(buffer, i);
+    if (rc != HEXSTAT_SUCCESS) {
+      // hex_get_data does not report how much arrived before an aborted transfer.
+      // As in hex_eat_it, release the bus rather than attempting another drain.
+      hex_release_bus();
+      return;
+    }
+    len -= i; // count received host bytes, not bytes successfully read from SD
+    read = 0;
+    res = f_read(&(file->fp), data, i, &read);
+    if (res != FR_OK) {
+      rc = fresult2hexstatus(res);
+    } else if (read != i) {
+      rc = HEXSTAT_DATA_ERR;
+    } else if (memcmp(data, buffer, i) != 0) {
+      different = TRUE;
+    }
+  }
+
+  if (rc == HEXSTAT_SUCCESS && record) {
+    res = f_lseek(&(file->fp), end);
+    rc = fresult2hexstatus(res);
+  }
+  if (rc == HEXSTAT_SUCCESS && different)
+    rc = HEXSTAT_VERIFY_ERR;
+
+  if (len)
+    hex_eat_it(len, rc);
+  else
+    hex_send_final_response(rc);
 }
+
 
 
 typedef enum _diskcmd_t {

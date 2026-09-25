@@ -1,0 +1,34 @@
+{
+  "collection": "CB Wilson TI documents, scanned by Jon Guidry",
+  "notice": "TI source/manual reference excerpts; no claim to relicense the original material under GPL. Rendered with pdftoppm; no transcription substitutes for these page images.",
+  "pages": [
+    {
+      "original_scan_filename": "1982-Wafertape_70C20_DSR_3.pdf",
+      "pdf_page_1_based": 19,
+      "original_scan_sha256": "5a6e255e5fa982598e897d1bed844e205027f365d694068fd376e60a61cd61a5",
+      "rendered_page": "wafertape-verify-19.png",
+      "rendered_page_sha256": "bd6f3e2434c1cdcd00f749d8840841db5a47fc44c25ad8a42f3ba963407e7294"
+    },
+    {
+      "original_scan_filename": "1983-CC40-Editor-Assembler_Manual.pdf",
+      "pdf_page_1_based": 88,
+      "original_scan_sha256": "d11ddde6caa5487120ab6ab4ad85cba0836b10525c4716e2a69244123e60a57e",
+      "rendered_page": "ea-save-76.png",
+      "rendered_page_sha256": "03b147b8498852341f301e703a894249c390f6d4917bec7d8142a064d42fa9cc"
+    },
+    {
+      "original_scan_filename": "1983-CC40-Editor-Assembler_Manual.pdf",
+      "pdf_page_1_based": 89,
+      "original_scan_sha256": "d11ddde6caa5487120ab6ab4ad85cba0836b10525c4716e2a69244123e60a57e",
+      "rendered_page": "ea-save-77.png",
+      "rendered_page_sha256": "dced52c09a27e465d0298e148c53ebda958a3c6c61813d88859c406e27ec4075"
+    },
+    {
+      "original_scan_filename": "1983-CC40-Editor-Assembler_Manual.pdf",
+      "pdf_page_1_based": 90,
+      "original_scan_sha256": "d11ddde6caa5487120ab6ab4ad85cba0836b10525c4716e2a69244123e60a57e",
+      "rendered_page": "ea-verify-78.png",
+      "rendered_page_sha256": "0d74202f66b5a81a8abe9499b844ee59d17ddc590ef3b9a929a39e5fafb52e6b"
+    }
+  ]
+}
